@@ -1,0 +1,384 @@
+diff --git a/src/conversion.ts b/src/conversion.ts
+index 3983e61..ecac1a0 100644
+--- a/src/conversion.ts
++++ b/src/conversion.ts
+@@ -1,4 +1,4 @@
+-import { HSL, HSV, Numberify, RGB } from './interfaces.js';
++import { HSL, HSV, Numberify, OKLAB, OKLCH, RGB } from './interfaces.js';
+ import { bound01, pad2 } from './util.js';
+ 
+ // `rgbToHsl`, `rgbToHsv`, `hslToRgb`, `hsvToRgb` modified from:
+@@ -330,3 +330,126 @@ export function numberInputToObject(color: number): RGB {
+     b: color & 0xff,
+   };
+ }
++
++function linearToSrgb(channel: number): number {
++  const abs = Math.abs(channel);
++
++  if (abs <= 0.0031308) {
++    return channel * 12.92;
++  }
++
++  return (Math.sign(channel) || 1) * (1.055 * abs ** (1 / 2.4) - 0.055);
++}
++
++function srgbToLinear(channel: number): number {
++  const abs = Math.abs(channel);
++
++  if (abs <= 0.04045) {
++    return channel / 12.92;
++  }
++
++  return (Math.sign(channel) || 1) * ((abs + 0.055) / 1.055) ** 2.4;
++}
++
++function multiplyMatrix(matrix: number[][], vector: number[]): number[] {
++  return matrix.map(row => row.reduce((sum, val, i) => sum + val * vector[i], 0));
++}
++
++export function rgbToOklab(r: number, g: number, b: number): Numberify<OKLAB> {
++  const rLinear = srgbToLinear(r / 255);
++  const gLinear = srgbToLinear(g / 255);
++  const bLinear = srgbToLinear(b / 255);
++
++  const lms = multiplyMatrix(
++    [
++      [0.4122214708, 0.5363325363, 0.0514459929],
++      [0.2119034982, 0.6806995451, 0.1073969566],
++      [0.0883024619, 0.2817188376, 0.6299787005],
++    ],
++    [rLinear, gLinear, bLinear],
++  );
++
++  const lmsCubeRoot = lms.map(val => Math.cbrt(val));
++
++  const [l, a, b_val] = multiplyMatrix(
++    [
++      [0.2104542553, 0.793617785, -0.0040720468],
++      [1.9779984951, -2.428592205, 0.4505937099],
++      [0.0259040371, 0.7827717662, -0.808675766],
++    ],
++    lmsCubeRoot,
++  );
++
++  return { l, a, b: b_val };
++}
++
++export function oklabToRgb(l: number, a: number, b: number): Numberify<RGB> {
++  const lms = multiplyMatrix(
++    [
++      [1, 0.3963377774, 0.2158037573],
++      [1, -0.1055613458, -0.0638541728],
++      [1, -0.0894841775, -1.291485548],
++    ],
++    [l, a, b],
++  );
++
++  const lmsLinear = lms.map(val => val * val * val);
++
++  const [rLinear, gLinear, bLinear] = multiplyMatrix(
++    [
++      [4.0767416621, -3.3077115913, 0.2309699292],
++      [-1.2684380046, 2.6097574011, -0.3413193965],
++      [-0.0041960863, -0.7034186147, 1.707614701],
++    ],
++    lmsLinear,
++  );
++
++  const r = linearToSrgb(rLinear) * 255;
++  const g = linearToSrgb(gLinear) * 255;
++  const b_val = linearToSrgb(bLinear) * 255;
++
++  return {
++    r: Math.max(0, Math.min(255, r)),
++    g: Math.max(0, Math.min(255, g)),
++    b: Math.max(0, Math.min(255, b_val)),
++  };
++}
++
++export function oklabToOklch(l: number, a: number, b: number): Numberify<OKLCH> {
++  const c = Math.sqrt(a * a + b * b);
++  let h = (Math.atan2(b, a) * 180) / Math.PI;
++
++  if (h < 0) {
++    h += 360;
++  }
++
++  if (c < 0.0001) {
++    h = NaN;
++  }
++
++  return { l, c, h };
++}
++
++export function oklchToOklab(l: number, c: number, h: number): Numberify<OKLAB> {
++  const hueIsNone = Number.isNaN(h);
++
++  if (hueIsNone) {
++    h = 0;
++  }
++
++  const hRad = (h * Math.PI) / 180;
++  const a = c * Math.cos(hRad);
++  const b = c * Math.sin(hRad);
++
++  return { l, a, b };
++}
++
++export function rgbToOklch(r: number, g: number, b: number): Numberify<OKLCH> {
++  const oklab = rgbToOklab(r, g, b);
++  return oklabToOklch(oklab.l, oklab.a, oklab.b);
++}
++
++export function oklchToRgb(l: number, c: number, h: number): Numberify<RGB> {
++  const oklab = oklchToOklab(l, c, h);
++  return oklabToRgb(oklab.l, oklab.a, oklab.b);
++}
+diff --git a/src/format-input.ts b/src/format-input.ts
+index ab8955d..6159b0d 100644
+--- a/src/format-input.ts
++++ b/src/format-input.ts
+@@ -3,11 +3,12 @@ import {
+   convertHexToDecimal,
+   hslToRgb,
+   hsvToRgb,
++  oklchToRgb,
+   parseIntFromHex,
+   rgbToRgb,
+ } from './conversion.js';
+ import { names } from './css-color-names.js';
+-import { CMYK, HSL, HSLA, HSV, HSVA, RGB, RGBA } from './interfaces.js';
++import { CMYK, HSL, HSLA, HSV, HSVA, OKLCH, OKLCHA, RGB, RGBA } from './interfaces.js';
+ import { boundAlpha, convertToPercentage } from './util.js';
+ 
+ /**
+@@ -29,7 +30,9 @@ import { boundAlpha, convertToPercentage } from './util.js';
+  * "cmyk(0, 20, 0, 0)" or "cmyk 0 20 0 0"
+  * ```
+  */
+-export function inputToRGB(color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | any): {
++export function inputToRGB(
++  color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | OKLCH | OKLCHA | any,
++): {
+   ok: boolean;
+   format: any;
+   r: number;
+@@ -75,10 +78,25 @@ export function inputToRGB(color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA
+       rgb = cmykToRgb(color.c, color.m, color.y, color.k);
+       ok = true;
+       format = 'cmyk';
++    } else if (isValidCSSUnit(color.l) && isValidCSSUnit(color.c) && isValidOklchHue(color.h)) {
++      const lVal =
++        color.l === 'none'
++          ? 0
++          : parseFloat(String(color.l).replace('%', '')) /
++            (String(color.l).includes('%') ? 100 : 1);
++      const cVal = color.c === 'none' ? 0 : parseFloat(String(color.c));
++      const hVal = color.h === 'none' ? NaN : parseFloat(String(color.h));
++      rgb = oklchToRgb(lVal, cVal, hVal);
++      ok = true;
++      format = 'oklch';
+     }
+ 
+     if (Object.prototype.hasOwnProperty.call(color, 'a')) {
+-      a = color.a;
++      a = color.a === 'none' ? 0 : color.a;
++    }
++
++    if (Object.prototype.hasOwnProperty.call(color, 'alpha')) {
++      a = color.alpha === 'none' ? 0 : color.alpha;
+     }
+   }
+ 
+@@ -103,6 +121,9 @@ const CSS_NUMBER = '[-\\+]?\\d*\\.\\d+%?';
+ // Allow positive/negative integer/number.  Don't capture the either/or, just the entire outcome.
+ const CSS_UNIT = '(?:' + CSS_NUMBER + ')|(?:' + CSS_INTEGER + ')';
+ 
++// OKLCH components can be none or a number
++const OKLCH_COMPONENT = '(?:none|' + CSS_UNIT + ')';
++
+ // Actual matching.
+ // Parentheses and commas are optional, but not required.
+ // Whitespace can take the place of commas or opening paren
+@@ -121,6 +142,17 @@ const matchers = {
+   hsv: new RegExp('hsv' + PERMISSIVE_MATCH3),
+   hsva: new RegExp('hsva' + PERMISSIVE_MATCH4),
+   cmyk: new RegExp('cmyk' + PERMISSIVE_MATCH4),
++  oklch: new RegExp(
++    'oklch\\(\\s*(' +
++      OKLCH_COMPONENT +
++      ')\\s+(' +
++      OKLCH_COMPONENT +
++      ')\\s+(' +
++      OKLCH_COMPONENT +
++      ')(?:\\s*\\/\\s*(' +
++      OKLCH_COMPONENT +
++      '))?\\s*\\)',
++  ),
+   hex3: /^#?([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})$/,
+   hex6: /^#?([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
+   hex4: /^#?([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})$/,
+@@ -189,6 +221,22 @@ export function stringInputToObject(color: string): any {
+     };
+   }
+ 
++  match = matchers.oklch.exec(color);
++  if (match) {
++    const result: any = {
++      l: match[1],
++      c: match[2],
++      h: match[3],
++      format: 'oklch',
++    };
++
++    if (match[4]) {
++      result.alpha = match[4];
++    }
++
++    return result;
++  }
++
+   match = matchers.hex8.exec(color);
+   if (match) {
+     return {
+@@ -245,3 +293,11 @@ export function isValidCSSUnit(color: string | number): boolean {
+ 
+   return matchers.CSS_UNIT.test(color);
+ }
++
++export function isValidOklchHue(hue: any): boolean {
++  if (hue === 'none') {
++    return true;
++  }
++
++  return isValidCSSUnit(hue);
++}
+diff --git a/src/index.ts b/src/index.ts
+index 5ad11e4..bc91848 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -5,10 +5,11 @@ import {
+   rgbToHex,
+   rgbToHsl,
+   rgbToHsv,
++  rgbToOklch,
+ } from './conversion.js';
+ import { names } from './css-color-names.js';
+ import { inputToRGB } from './format-input.js';
+-import { CMYK, HSL, HSLA, HSV, HSVA, Numberify, RGB, RGBA } from './interfaces.js';
++import { CMYK, HSL, HSLA, HSV, HSVA, Numberify, OKLCH, OKLCHA, RGB, RGBA } from './interfaces.js';
+ import { bound01, boundAlpha, clamp01 } from './util.js';
+ 
+ export interface TinyColorOptions {
+@@ -16,7 +17,19 @@ export interface TinyColorOptions {
+   gradientType: string;
+ }
+ 
+-export type ColorInput = string | number | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | TinyColor;
++export type ColorInput =
++  | string
++  | number
++  | RGB
++  | RGBA
++  | HSL
++  | HSLA
++  | HSV
++  | HSVA
++  | CMYK
++  | OKLCH
++  | OKLCHA
++  | TinyColor;
+ 
+ export type ColorFormats =
+   | 'rgb'
+@@ -29,7 +42,8 @@ export type ColorFormats =
+   | 'name'
+   | 'hsl'
+   | 'hsv'
+-  | 'cmyk';
++  | 'cmyk'
++  | 'oklch';
+ 
+ export class TinyColor {
+   /** red */
+@@ -316,6 +330,31 @@ export class TinyColor {
+     return `cmyk(${c}, ${m}, ${y}, ${k})`;
+   }
+ 
++  toOklch(): Numberify<OKLCHA> {
++    const oklch = rgbToOklch(this.r, this.g, this.b);
++    return { l: oklch.l, c: oklch.c, h: oklch.h, alpha: this.a };
++  }
++
++  toOklchString(): string {
++    const { l, c, h } = rgbToOklch(this.r, this.g, this.b);
++
++    const lPercent = (l * 100).toFixed(2);
++    const cFixed = c.toFixed(4);
++
++    let hStr: string;
++    if (Number.isNaN(h)) {
++      hStr = 'none';
++    } else {
++      hStr = h.toFixed(2);
++    }
++
++    if (this.a < 1) {
++      return `oklch(${lPercent}% ${cFixed} ${hStr} / ${this.roundA})`;
++    }
++
++    return `oklch(${lPercent}% ${cFixed} ${hStr})`;
++  }
++
+   /**
+    * The 'real' name of the color -if there is one.
+    */
+@@ -404,6 +443,10 @@ export class TinyColor {
+       formattedString = this.toCmykString();
+     }
+ 
++    if (format === 'oklch') {
++      formattedString = this.toOklchString();
++    }
++
+     return formattedString || this.toHexString();
+   }
+ 
+diff --git a/src/interfaces.ts b/src/interfaces.ts
+index 28ea4c6..9342b52 100644
+--- a/src/interfaces.ts
++++ b/src/interfaces.ts
+@@ -62,3 +62,32 @@ export interface CMYK {
+   y: number | string;
+   k: number | string;
+ }
++
++/**
++ * The OKLAB color space is a perceptual color space for image processing.
++ * @link https://bottosson.github.io/posts/oklab/
++ */
++export interface OKLAB {
++  l: number | string;
++  a: number | string;
++  b: number | string;
++}
++
++export interface OKLABA extends OKLAB {
++  alpha: number;
++}
++
++/**
++ * OKLCH is the cylindrical representation of OKLAB.
++ * L is lightness (0-1 or 0-100%), C is chroma, H is hue (0-360deg).
++ * @link https://evilmartians.com/chronicles/oklch-in-css-why-quit-rgb-hsl
++ */
++export interface OKLCH {
++  l: number | string;
++  c: number | string;
++  h: number | string;
++}
++
++export interface OKLCHA extends OKLCH {
++  alpha: number;
++}

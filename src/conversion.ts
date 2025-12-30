@@ -1,4 +1,4 @@
-import { HSL, HSV, Numberify, RGB } from './interfaces.js';
+import { HSL, HSV, Numberify, OKLAB, OKLCH, RGB } from './interfaces.js';
 import { bound01, pad2 } from './util.js';
 
 // `rgbToHsl`, `rgbToHsv`, `hslToRgb`, `hsvToRgb` modified from:
@@ -329,4 +329,127 @@ export function numberInputToObject(color: number): RGB {
     g: (color & 0xff00) >> 8,
     b: color & 0xff,
   };
+}
+
+function linearToSrgb(channel: number): number {
+  const abs = Math.abs(channel);
+
+  if (abs <= 0.0031308) {
+    return channel * 12.92;
+  }
+
+  return (Math.sign(channel) || 1) * (1.055 * abs ** (1 / 2.4) - 0.055);
+}
+
+function srgbToLinear(channel: number): number {
+  const abs = Math.abs(channel);
+
+  if (abs <= 0.04045) {
+    return channel / 12.92;
+  }
+
+  return (Math.sign(channel) || 1) * ((abs + 0.055) / 1.055) ** 2.4;
+}
+
+function multiplyMatrix(matrix: number[][], vector: number[]): number[] {
+  return matrix.map(row => row.reduce((sum, val, i) => sum + val * vector[i], 0));
+}
+
+export function rgbToOklab(r: number, g: number, b: number): Numberify<OKLAB> {
+  const rLinear = srgbToLinear(r / 255);
+  const gLinear = srgbToLinear(g / 255);
+  const bLinear = srgbToLinear(b / 255);
+
+  const lms = multiplyMatrix(
+    [
+      [0.4122214708, 0.5363325363, 0.0514459929],
+      [0.2119034982, 0.6806995451, 0.1073969566],
+      [0.0883024619, 0.2817188376, 0.6299787005],
+    ],
+    [rLinear, gLinear, bLinear],
+  );
+
+  const lmsCubeRoot = lms.map(val => Math.cbrt(val));
+
+  const [l, a, b_val] = multiplyMatrix(
+    [
+      [0.2104542553, 0.793617785, -0.0040720468],
+      [1.9779984951, -2.428592205, 0.4505937099],
+      [0.0259040371, 0.7827717662, -0.808675766],
+    ],
+    lmsCubeRoot,
+  );
+
+  return { l, a, b: b_val };
+}
+
+export function oklabToRgb(l: number, a: number, b: number): Numberify<RGB> {
+  const lms = multiplyMatrix(
+    [
+      [1, 0.3963377774, 0.2158037573],
+      [1, -0.1055613458, -0.0638541728],
+      [1, -0.0894841775, -1.291485548],
+    ],
+    [l, a, b],
+  );
+
+  const lmsLinear = lms.map(val => val * val * val);
+
+  const [rLinear, gLinear, bLinear] = multiplyMatrix(
+    [
+      [4.0767416621, -3.3077115913, 0.2309699292],
+      [-1.2684380046, 2.6097574011, -0.3413193965],
+      [-0.0041960863, -0.7034186147, 1.707614701],
+    ],
+    lmsLinear,
+  );
+
+  const r = linearToSrgb(rLinear) * 255;
+  const g = linearToSrgb(gLinear) * 255;
+  const b_val = linearToSrgb(bLinear) * 255;
+
+  return {
+    r: Math.max(0, Math.min(255, r)),
+    g: Math.max(0, Math.min(255, g)),
+    b: Math.max(0, Math.min(255, b_val)),
+  };
+}
+
+export function oklabToOklch(l: number, a: number, b: number): Numberify<OKLCH> {
+  const c = Math.sqrt(a * a + b * b);
+  let h = (Math.atan2(b, a) * 180) / Math.PI;
+
+  if (h < 0) {
+    h += 360;
+  }
+
+  if (c < 0.0001) {
+    h = NaN;
+  }
+
+  return { l, c, h };
+}
+
+export function oklchToOklab(l: number, c: number, h: number): Numberify<OKLAB> {
+  const hueIsNone = Number.isNaN(h);
+
+  if (hueIsNone) {
+    h = 0;
+  }
+
+  const hRad = (h * Math.PI) / 180;
+  const a = c * Math.cos(hRad);
+  const b = c * Math.sin(hRad);
+
+  return { l, a, b };
+}
+
+export function rgbToOklch(r: number, g: number, b: number): Numberify<OKLCH> {
+  const oklab = rgbToOklab(r, g, b);
+  return oklabToOklch(oklab.l, oklab.a, oklab.b);
+}
+
+export function oklchToRgb(l: number, c: number, h: number): Numberify<RGB> {
+  const oklab = oklchToOklab(l, c, h);
+  return oklabToRgb(oklab.l, oklab.a, oklab.b);
 }

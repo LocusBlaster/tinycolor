@@ -5,10 +5,11 @@ import {
   rgbToHex,
   rgbToHsl,
   rgbToHsv,
+  rgbToOklch,
 } from './conversion.js';
 import { names } from './css-color-names.js';
 import { inputToRGB } from './format-input.js';
-import { CMYK, HSL, HSLA, HSV, HSVA, Numberify, RGB, RGBA } from './interfaces.js';
+import { CMYK, HSL, HSLA, HSV, HSVA, Numberify, OKLCH, OKLCHA, RGB, RGBA } from './interfaces.js';
 import { bound01, boundAlpha, clamp01 } from './util.js';
 
 export interface TinyColorOptions {
@@ -16,7 +17,19 @@ export interface TinyColorOptions {
   gradientType: string;
 }
 
-export type ColorInput = string | number | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | TinyColor;
+export type ColorInput =
+  | string
+  | number
+  | RGB
+  | RGBA
+  | HSL
+  | HSLA
+  | HSV
+  | HSVA
+  | CMYK
+  | OKLCH
+  | OKLCHA
+  | TinyColor;
 
 export type ColorFormats =
   | 'rgb'
@@ -29,7 +42,8 @@ export type ColorFormats =
   | 'name'
   | 'hsl'
   | 'hsv'
-  | 'cmyk';
+  | 'cmyk'
+  | 'oklch';
 
 export class TinyColor {
   /** red */
@@ -316,6 +330,31 @@ export class TinyColor {
     return `cmyk(${c}, ${m}, ${y}, ${k})`;
   }
 
+  toOklch(): Numberify<OKLCHA> {
+    const oklch = rgbToOklch(this.r, this.g, this.b);
+    return { l: oklch.l, c: oklch.c, h: oklch.h, alpha: this.a };
+  }
+
+  toOklchString(): string {
+    const { l, c, h } = rgbToOklch(this.r, this.g, this.b);
+
+    const lPercent = (l * 100).toFixed(2);
+    const cFixed = c.toFixed(4);
+
+    let hStr: string;
+    if (Number.isNaN(h)) {
+      hStr = 'none';
+    } else {
+      hStr = h.toFixed(2);
+    }
+
+    if (this.a < 1) {
+      return `oklch(${lPercent}% ${cFixed} ${hStr} / ${this.roundA})`;
+    }
+
+    return `oklch(${lPercent}% ${cFixed} ${hStr})`;
+  }
+
   /**
    * The 'real' name of the color -if there is one.
    */
@@ -402,6 +441,10 @@ export class TinyColor {
 
     if (format === 'cmyk') {
       formattedString = this.toCmykString();
+    }
+
+    if (format === 'oklch') {
+      formattedString = this.toOklchString();
     }
 
     return formattedString || this.toHexString();
