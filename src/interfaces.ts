@@ -62,3 +62,32 @@ export interface CMYK {
   y: number | string;
   k: number | string;
 }
+
+/**
+ * The OKLAB color space is a perceptual color space for image processing.
+ * @link https://bottosson.github.io/posts/oklab/
+ */
+export interface OKLAB {
+  l: number | string;
+  a: number | string;
+  b: number | string;
+}
+
+export interface OKLABA extends OKLAB {
+  alpha: number;
+}
+
+/**
+ * OKLCH is the cylindrical representation of OKLAB.
+ * L is lightness (0-1 or 0-100%), C is chroma, H is hue (0-360deg).
+ * @link https://evilmartians.com/chronicles/oklch-in-css-why-quit-rgb-hsl
+ */
+export interface OKLCH {
+  l: number | string;
+  c: number | string;
+  h: number | string;
+}
+
+export interface OKLCHA extends OKLCH {
+  alpha: number;
+}

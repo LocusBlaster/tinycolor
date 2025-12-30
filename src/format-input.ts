@@ -3,11 +3,12 @@ import {
   convertHexToDecimal,
   hslToRgb,
   hsvToRgb,
+  oklchToRgb,
   parseIntFromHex,
   rgbToRgb,
 } from './conversion.js';
 import { names } from './css-color-names.js';
-import { CMYK, HSL, HSLA, HSV, HSVA, RGB, RGBA } from './interfaces.js';
+import { CMYK, HSL, HSLA, HSV, HSVA, OKLCH, OKLCHA, RGB, RGBA } from './interfaces.js';
 import { boundAlpha, convertToPercentage } from './util.js';
 
 /**
@@ -29,7 +30,9 @@ import { boundAlpha, convertToPercentage } from './util.js';
  * "cmyk(0, 20, 0, 0)" or "cmyk 0 20 0 0"
  * ```
  */
-export function inputToRGB(color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | any): {
+export function inputToRGB(
+  color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA | CMYK | OKLCH | OKLCHA | any,
+): {
   ok: boolean;
   format: any;
   r: number;
@@ -75,10 +78,25 @@ export function inputToRGB(color: string | RGB | RGBA | HSL | HSLA | HSV | HSVA 
       rgb = cmykToRgb(color.c, color.m, color.y, color.k);
       ok = true;
       format = 'cmyk';
+    } else if (isValidCSSUnit(color.l) && isValidCSSUnit(color.c) && isValidOklchHue(color.h)) {
+      const lVal =
+        color.l === 'none'
+          ? 0
+          : parseFloat(String(color.l).replace('%', '')) /
+            (String(color.l).includes('%') ? 100 : 1);
+      const cVal = color.c === 'none' ? 0 : parseFloat(String(color.c));
+      const hVal = color.h === 'none' ? NaN : parseFloat(String(color.h));
+      rgb = oklchToRgb(lVal, cVal, hVal);
+      ok = true;
+      format = 'oklch';
     }
 
     if (Object.prototype.hasOwnProperty.call(color, 'a')) {
-      a = color.a;
+      a = color.a === 'none' ? 0 : color.a;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(color, 'alpha')) {
+      a = color.alpha === 'none' ? 0 : color.alpha;
     }
   }
 
@@ -103,6 +121,9 @@ const CSS_NUMBER = '[-\\+]?\\d*\\.\\d+%?';
 // Allow positive/negative integer/number.  Don't capture the either/or, just the entire outcome.
 const CSS_UNIT = '(?:' + CSS_NUMBER + ')|(?:' + CSS_INTEGER + ')';
 
+// OKLCH components can be none or a number
+const OKLCH_COMPONENT = '(?:none|' + CSS_UNIT + ')';
+
 // Actual matching.
 // Parentheses and commas are optional, but not required.
 // Whitespace can take the place of commas or opening paren
@@ -121,6 +142,17 @@ const matchers = {
   hsv: new RegExp('hsv' + PERMISSIVE_MATCH3),
   hsva: new RegExp('hsva' + PERMISSIVE_MATCH4),
   cmyk: new RegExp('cmyk' + PERMISSIVE_MATCH4),
+  oklch: new RegExp(
+    'oklch\\(\\s*(' +
+      OKLCH_COMPONENT +
+      ')\\s+(' +
+      OKLCH_COMPONENT +
+      ')\\s+(' +
+      OKLCH_COMPONENT +
+      ')(?:\\s*\\/\\s*(' +
+      OKLCH_COMPONENT +
+      '))?\\s*\\)',
+  ),
   hex3: /^#?([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})$/,
   hex6: /^#?([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/,
   hex4: /^#?([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})([0-9a-fA-F]{1})$/,
@@ -189,6 +221,22 @@ export function stringInputToObject(color: string): any {
     };
   }
 
+  match = matchers.oklch.exec(color);
+  if (match) {
+    const result: any = {
+      l: match[1],
+      c: match[2],
+      h: match[3],
+      format: 'oklch',
+    };
+
+    if (match[4]) {
+      result.alpha = match[4];
+    }
+
+    return result;
+  }
+
   match = matchers.hex8.exec(color);
   if (match) {
     return {
@@ -244,4 +292,12 @@ export function isValidCSSUnit(color: string | number): boolean {
   }
 
   return matchers.CSS_UNIT.test(color);
+}
+
+export function isValidOklchHue(hue: any): boolean {
+  if (hue === 'none') {
+    return true;
+  }
+
+  return isValidCSSUnit(hue);
 }
